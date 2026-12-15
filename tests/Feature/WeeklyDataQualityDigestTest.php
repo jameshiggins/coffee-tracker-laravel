@@ -206,4 +206,64 @@ class WeeklyDataQualityDigestTest extends TestCase
 
         Mail::assertNothingQueued();
     }
+
+    public function test_digest_names_the_roasters_behind_each_count(): void
+    {
+        $this->roaster('quiet', 'Quiet Beans', ['last_import_status' => 'empty', 'last_imported_at' => now()]);
+        $this->roaster('broken', 'Broken Beans', ['last_import_status' => 'error', 'last_imported_at' => now()]);
+
+        $report = app(DataQualityReport::class)->build();
+
+        $this->assertSame([['name' => 'Quiet Beans', 'slug' => 'quiet']], $report['imports']['lists']['empty']);
+        $this->assertSame('broken', $report['imports']['lists']['error'][0]['slug']);
+
+        $html = (new WeeklyDataQualityDigest($report))->render();
+        $this->assertStringContainsString('No products:</strong> Quiet Beans', $html);
+        $this->assertStringContainsString('Errored:</strong> Broken Beans', $html);
+        $this->assertStringContainsString('/admin/attention', $html);
+    }
+
+    public function test_digest_flags_placeholder_icons(): void
+    {
+        $this->roaster('wix', 'Wix Default Coffee', ['favicon_url' => 'https://static.parastorage.com/client/pfavico.ico']);
+        $this->roaster('own', 'Own Icon Coffee', ['favicon_url' => 'https://own.example.com/icon.png']);
+
+        $reporter = app(DataQualityReport::class);
+        $report = $reporter->build();
+
+        $this->assertSame(['wix'], array_column($report['icons']['placeholder'], 'slug'));
+        $this->assertTrue($reporter->hasIssues($report));
+        $html = (new WeeklyDataQualityDigest($report))->render();
+        $this->assertStringContainsString('Wix Default Coffee', $html);
+        $this->assertStringNotContainsString('Own Icon Coffee', $html);
+    }
+
+    public function test_digest_shows_change_since_last_week(): void
+    {
+        $this->roaster('quiet', 'Quiet Beans', ['last_import_status' => 'empty', 'last_imported_at' => now()]);
+
+        $reporter = app(DataQualityReport::class);
+        $first = $reporter->build();
+        $this->assertNull($first['deltas'], 'no baseline on the first run');
+
+        $baseline = $reporter->counts($first);
+        $baseline['empty'] = 4;
+        $report = $reporter->build(7, $baseline);
+
+        $this->assertSame(-3, $report['deltas']['empty']);
+        $this->assertSame(0, $report['deltas']['error']);
+        $html = (new WeeklyDataQualityDigest($report))->render();
+        $this->assertStringContainsString('returned no products (-3 since last week)', $html);
+    }
+
+    public function test_command_saves_this_weeks_counts(): void
+    {
+        Mail::fake();
+        $this->roaster('quiet', 'Quiet Beans', ['last_import_status' => 'empty', 'last_imported_at' => now()]);
+
+        $this->artisan('reports:weekly-digest')->assertExitCode(0);
+
+        $saved = json_decode(\App\Models\Setting::query()->find(\App\Console\Commands\SendWeeklyDigest::COUNTS_KEY)->value, true);
+        $this->assertSame(1, $saved['empty']);
+    }
 }
