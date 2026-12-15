@@ -10,6 +10,7 @@ use App\Services\FrenchToEnglish;
 use App\Services\OriginGazetteer;
 use App\Services\Scraping\AboutPageScraper;
 use App\Services\Scraping\FaviconScraper;
+use App\Services\Scraping\PlaceholderIcons;
 use App\Services\Scraping\RateLimitedException;
 use App\Services\Scraping\ScraperRegistry;
 use App\Services\Scraping\Shared;
@@ -167,13 +168,18 @@ class RoasterImporter
             }
         }
 
-        // Backfill favicon when missing. Cheap one-shot HTML scrape;
-        // null result falls through to Google's S2 service at API render time.
-        if (!$roaster->favicon_url) {
+        // Backfill favicon when missing, or when the stored one is a platform
+        // default / parked-domain logo (PlaceholderIcons). Cheap one-shot HTML
+        // scrape; null result falls through to Google's S2 service at API
+        // render time. A real icon, scraped or set in the admin, is kept.
+        $placeholder = PlaceholderIcons::isPlaceholder($roaster->favicon_url);
+        if (!$roaster->favicon_url || $placeholder) {
             try {
                 $fav = $this->favicon->fetch($website);
                 if ($fav) {
                     $roaster->favicon_url = $fav;
+                } elseif ($placeholder) {
+                    $roaster->favicon_url = null;
                 }
             } catch (\Throwable) {
                 // best-effort — never block the import on icon scraping

@@ -376,6 +376,11 @@ class ApplyRoasterCorrections extends Command
         // hidden row is reactivated rather than duplicated. Street address in
         // ADDRESS_FIXES, which also corrects the seeded city (Toronto → Markham).
         ['name' => 'Hatch Coffee',                  'city' => 'Markham',         'region' => 'Ontario',          'website' => 'https://hatchcrafted.com'],
+        // ── 2026-12 additions ──
+        // Nanaimo small-batch roaster. Sells online, through local retailers
+        // and by local delivery; no public street address, so no ADDRESS_FIXES
+        // entry and the pin stays at city level.
+        ['name' => 'Cognito Coffee Roasters',       'city' => 'Nanaimo',         'region' => 'British Columbia', 'website' => 'https://cognitocoffeeroasters.ca'],
     ];
 
     public function handle(): int
@@ -431,6 +436,9 @@ class ApplyRoasterCorrections extends Command
                 // means a new platform, so clear the cached detection and let
                 // the importer's self-heal re-detect on the next run.
                 $roaster->platform = null;
+                // The cached icon came from the old site (Hatch's was a
+                // parked-domain logo); clear it so the importer re-scrapes.
+                $roaster->favicon_url = null;
                 $roaster->save();
             }
             $n++;

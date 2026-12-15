@@ -100,6 +100,14 @@ class RoasterController extends Controller
         $data['has_subscription'] = $request->boolean('has_subscription');
         $data['is_active'] = $request->boolean('is_active');
 
+        // A new website usually means a new shop or platform, so the cached
+        // icon belongs to the old one. Clear it so the next import re-scrapes,
+        // unless the operator set a logo override in the same edit.
+        if (($data['website'] ?? null) !== $roaster->website
+            && ($data['favicon_url'] ?? null) === $roaster->favicon_url) {
+            $data['favicon_url'] = null;
+        }
+
         $roaster->update($data);
         AdminLog::info('admin.roaster.updated', "Roaster updated: {$roaster->name}", [
             'roaster_id' => $roaster->id,

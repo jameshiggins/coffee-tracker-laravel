@@ -91,4 +91,38 @@ class AdminRoasterFaviconTest extends TestCase
             ->assertOk()
             ->assertSee('favicon_url');
     }
+
+    public function test_changing_website_clears_the_cached_icon(): void
+    {
+        $roaster = Roaster::factory()->create([
+            'website' => 'https://old.example.com',
+            'favicon_url' => 'https://old.example.com/icon.png',
+        ]);
+
+        $this->actingAsAdmin()
+            ->put(route('admin.roasters.update', $roaster), $this->validPayload([
+                'website' => 'https://new.example.com',
+                'favicon_url' => 'https://old.example.com/icon.png',
+            ]))
+            ->assertRedirect(route('admin.roasters.index'));
+
+        $this->assertNull($roaster->fresh()->favicon_url);
+    }
+
+    public function test_changing_website_keeps_an_icon_set_in_the_same_edit(): void
+    {
+        $roaster = Roaster::factory()->create([
+            'website' => 'https://old.example.com',
+            'favicon_url' => 'https://old.example.com/icon.png',
+        ]);
+
+        $this->actingAsAdmin()
+            ->put(route('admin.roasters.update', $roaster), $this->validPayload([
+                'website' => 'https://new.example.com',
+                'favicon_url' => 'https://new.example.com/logo.svg',
+            ]))
+            ->assertRedirect(route('admin.roasters.index'));
+
+        $this->assertSame('https://new.example.com/logo.svg', $roaster->fresh()->favicon_url);
+    }
 }
