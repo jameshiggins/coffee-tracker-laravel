@@ -158,9 +158,12 @@ class ContactPageAddressExtractor
             $city = end($parts);
             array_pop($parts);
         }
-        // Remaining segments = street address.
+        // Remaining segments = street address, trimmed to the street line
+        // itself (see streetLine): the 160-char window before the postal code
+        // often reaches back into footer nav, e.g. "Wholesale, Shop, Terms of
+        // Service, Refund policy, 6782 Veyaness Rd".
         if (!empty($parts)) {
-            $street = implode(', ', $parts);
+            $street = self::streetLine($parts);
         }
 
         // Sanity: street must contain a digit. Otherwise we're looking at a
@@ -182,6 +185,46 @@ class ContactPageAddressExtractor
             city: $city,
             region: $region,
         );
+    }
+
+    /**
+     * Pick the street line out of the comma-split text before the city.
+     *
+     * Walks right to left to the last segment holding a civic number followed
+     * by a word ("6782 Veyaness Rd"), cuts anything glued on before the number
+     * in that segment ("Menu Qualicum Beach692 Primrose Street"), and keeps a
+     * unit segment just before it ("Unit 4, 123 Main St") plus any segments
+     * after it ("123 Main St, Floor 2"). A "(PO Box 191)" aside is dropped.
+     * Returns null when no segment has a civic number.
+     *
+     * @param  array<int, string>  $parts
+     */
+    public static function streetLine(array $parts): ?string
+    {
+        $parts = array_values(array_filter(array_map('trim', $parts), fn ($p) => $p !== ''));
+        // Civic number, then a word: "6782 Veyaness Rd". A numbered street is
+        // allowed between them ("10055 80 Avenue NW", "2207 4th Street SW").
+        $civic = '/(?<![\d%])\d{1,6}[A-Za-z]?(?:-\d{1,6})?\s+(?:\d{1,4}(?:st|nd|rd|th)?\s+)?\p{L}/u';
+
+        for ($i = count($parts) - 1; $i >= 0; $i--) {
+            // Leftmost match, so the whole number is kept: "6782 Veyaness Rd".
+            if (!preg_match($civic, $parts[$i], $m, PREG_OFFSET_CAPTURE)) continue;
+            $line = [substr($parts[$i], $m[0][1])];
+
+            if ($i > 0 && preg_match('/^(unit|suite|ste\.?|bay|apt\.?|shop|#)\s*\w+$/iu', $parts[$i - 1])) {
+                array_unshift($line, $parts[$i - 1]);
+            }
+            foreach (array_slice($parts, $i + 1) as $after) {
+                $line[] = $after;
+            }
+
+            $street = implode(', ', $line);
+            $street = trim(preg_replace('/\s*\(\s*P\.?\s*O\.?\s*Box[^)]*\)/iu', '', $street));
+
+            return $street !== '' ? $street : null;
+        }
+
+        return null;
     }
 
     private function isProvince(string $token): bool

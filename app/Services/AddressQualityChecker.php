@@ -93,7 +93,8 @@ class AddressQualityChecker
     /**
      * True when a stored street address is really scraped page text. A real
      * line is short with at most a couple of commas ("Unit 4, 123 Main St");
-     * nav text is long, comma-heavy, or names storefront pages.
+     * nav text is long, comma-heavy, or names storefront pages, and markup or
+     * a sentence is never an address.
      */
     public static function looksLikePageText(string $street): bool
     {
@@ -106,7 +107,12 @@ class AddressQualityChecker
             if (preg_match('/\b'.preg_quote($word, '/').'\b/u', $lower)) $navHits++;
         }
 
-        return $navHits >= 2
+        // Markup or sentences never appear in a street line: "='rgb(103, 104"
+        // (CSS), "Have a comment or a question? Send us a message..." (a form).
+        $markupOrProse = (bool) preg_match('/[{}=;<>?!]|rgb\(|https?:|@/i', $street);
+
+        return $markupOrProse
+            || $navHits >= 2
             || ($navHits >= 1 && ($long || $commas >= 3))
             || ($long && $commas >= 4);
     }
