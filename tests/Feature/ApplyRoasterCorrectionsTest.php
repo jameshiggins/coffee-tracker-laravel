@@ -410,10 +410,19 @@ class ApplyRoasterCorrectionsTest extends TestCase
 
     public function test_url_fix_is_idempotent_and_only_touches_target_rows(): void
     {
-        $hatch = $this->makeRoaster(['name' => 'Hatch Coffee', 'slug' => 'hatch-coffee', 'website' => 'https://hatchcrafted.com']);
+        // Fully corrected Hatch: right website AND the Markham address the
+        // address fixes apply, so the whole run should leave the row alone.
+        $hatch = $this->makeRoaster([
+            'name' => 'Hatch Coffee', 'slug' => 'hatch-coffee', 'website' => 'https://hatchcrafted.com',
+            'city' => 'Markham', 'street_address' => '802 Cochrane Drive, Unit B', 'postal_code' => 'L3R 8C9',
+            'latitude' => 43.8470, 'longitude' => -79.3490, 'address_source' => 'manual',
+        ]);
         $other = $this->makeRoaster(['name' => 'Some Other Roaster', 'slug' => 'some-other', 'website' => 'https://other.example']);
 
         $hatchUpdatedAt = $hatch->updated_at;
+        // Move the clock on so any re-save shows up in updated_at every time,
+        // not only when the run happens to cross a second boundary.
+        $this->travel(5)->seconds();
 
         // Re-running against an already-correct DB changes nothing.
         $this->artisan('roasters:apply-corrections')->assertExitCode(0);
