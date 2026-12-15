@@ -72,8 +72,12 @@ class NominatimGeocoder
 
         try {
             $this->throttle();
+            // replaceHeaders, not withHeaders: withHeaders appends, which sent
+            // the shared browser UA and ours as two User-Agent values. Nominatim
+            // answers that with a status line Guzzle can't parse, so every
+            // lookup from production failed.
             $response = SafeHttp::client(10)
-                ->withHeaders([
+                ->replaceHeaders([
                     'User-Agent' => $identity['user_agent'],
                     'Accept-Language' => 'en',
                 ])

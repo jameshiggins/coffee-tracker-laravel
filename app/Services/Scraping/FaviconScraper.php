@@ -90,7 +90,7 @@ class FaviconScraper
     {
         try {
             $r = SafeHttp::client(5)
-                ->withHeaders(['Accept' => 'image/*'])
+                ->replaceHeaders(['Accept' => 'image/*'])
                 ->get($url);
             return $r->ok() && $r->header('Content-Length') !== '0';
         } catch (\Throwable) {

@@ -102,4 +102,18 @@ class NominatimGeocoderTest extends TestCase
         Http::fake();
         $this->assertNull((new NominatimGeocoder())->geocode(''));
     }
+
+    public function test_sends_exactly_one_user_agent_and_it_is_ours(): void
+    {
+        // Two User-Agent values (the shared browser UA plus ours) made Nominatim
+        // reply with a status Guzzle rejects, so every production lookup failed.
+        Http::fake(['*' => Http::response([], 200)]);
+
+        (new NominatimGeocoder())->geocode('111 Main St', 'Vancouver');
+
+        Http::assertSent(function ($request) {
+            $ua = $request->header('User-Agent');
+            return count($ua) === 1 && str_starts_with($ua[0], 'RoastMap/1.0');
+        });
+    }
 }

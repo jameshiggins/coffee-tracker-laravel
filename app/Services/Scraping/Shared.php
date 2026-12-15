@@ -107,7 +107,8 @@ final class Shared
         // pass. Mirrors the Safari-shaped UA CheckLinks already uses for the same
         // reason; keeps a small "roastmap/1.0" honesty tag. Callers that need a
         // different identity (NominatimGeocoder's usage-policy UA) override it
-        // via ->withHeaders(), which merges on top of these.
+        // via ->replaceHeaders(). ->withHeaders() appends a second value
+        // instead of replacing these.
         $opts['headers']['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
             . 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 roastmap/1.0';
         $opts['headers']['Accept'] = 'text/html,application/xhtml+xml,application/xml;q=0.9,'
