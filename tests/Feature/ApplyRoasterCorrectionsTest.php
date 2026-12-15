@@ -55,6 +55,29 @@ class ApplyRoasterCorrectionsTest extends TestCase
         $this->assertSame('https://hatchcrafted.com', $r->fresh()->website);
     }
 
+    public function test_url_fix_clears_the_icon_cached_from_the_old_site(): void
+    {
+        $r = $this->makeRoaster([
+            'name' => 'Hatch Coffee', 'slug' => 'hatch-coffee', 'website' => 'https://www.hatch.coffee',
+            'favicon_url' => 'https://img.sedoparking.com/templates/logos/sedo_logo.png',
+        ]);
+
+        $this->artisan('roasters:apply-corrections')->assertExitCode(0);
+
+        $this->assertNull($r->fresh()->favicon_url);
+    }
+
+    public function test_creates_cognito_coffee_roasters_in_nanaimo(): void
+    {
+        $this->artisan('roasters:apply-corrections')->assertExitCode(0);
+
+        $cognito = Roaster::where('slug', 'cognito-coffee-roasters')->firstOrFail();
+        $this->assertSame('Nanaimo', $cognito->city);
+        $this->assertSame('British Columbia', $cognito->region);
+        $this->assertSame('https://cognitocoffeeroasters.ca', $cognito->website);
+        $this->assertTrue((bool) $cognito->is_active);
+    }
+
     public function test_url_fix_repoints_continuum_from_dotcom_to_dotca(): void
     {
         // Regression: the scraper had Continuum at .com, which serves a

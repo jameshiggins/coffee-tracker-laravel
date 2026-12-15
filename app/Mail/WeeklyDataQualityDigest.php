@@ -29,10 +29,12 @@ class WeeklyDataQualityDigest extends Mailable implements ShouldQueue
 
     public function envelope(): Envelope
     {
-        $date = Carbon::parse($this->report['generated_at'])->toFormattedDateString();
+        $date = Carbon::parse($this->report['generated_at'])
+            ->setTimezone(config('mail.ops_timezone', 'UTC'))
+            ->toFormattedDateString();
 
         return new Envelope(
-            subject: "Roastmap data-quality digest — {$date}",
+            subject: "Roastmap data-quality digest, {$date}",
         );
     }
 

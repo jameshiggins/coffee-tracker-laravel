@@ -5,6 +5,10 @@
     $rejections = $report['rejections'];
     $mail = $report['mail'];
     $window = $report['window_hours'];
+    $recoveries = $report['recoveries'] ?? ['recovered' => [], 'hidden' => []];
+    $tz = config('mail.ops_timezone', 'UTC');
+    $generated = \Illuminate\Support\Carbon::parse($report['generated_at'])->setTimezone($tz)->format('M j, Y g:i A T');
+    $stuckDays = \App\Services\DailyOpsReport::STUCK_AFTER_DAYS;
     // Bean and roaster names are scraped from storefronts, so every dynamic
     // part is HTML-escaped before the markdown line is assembled.
     $renderDrop = function (array $it) use ($reasonLabels): string {
@@ -26,11 +30,13 @@
 
 @if($notable)
 Something changed in the last {{ $window }}h worth a look.
+@elseif($errors['count'] > 0)
+Nothing changed in the last {{ $window }}h, but **{{ $errors['count'] }}** roaster(s) are still failing their import (listed below). This email arriving also confirms the scheduler and mail are alive.
 @else
-Quiet last {{ $window }}h — nothing new needs attention. ✓ (You're getting this because the daily pulse arriving at all confirms the scheduler and mail are alive.)
+All clear: nothing is failing and nothing changed in the last {{ $window }}h. ✓ This email arriving also confirms the scheduler and mail are alive.
 @endif
 
-Snapshot generated {{ $report['generated_at'] }}.
+Snapshot generated {{ $generated }}.
 
 ## New roasters
 @if($added['count'] === 0)
@@ -51,13 +57,25 @@ No roasters added in the last {{ $window }}h.
 @if($errors['count'] === 0)
 No active roasters are in an import-error state. ✓
 @else
-**{{ $errors['count'] }}** active roaster(s) failing their import — **{{ $errors['new'] }}** new since yesterday, {{ $errors['ongoing'] }} ongoing{{ $errors['watching'] > 0 ? ', '.$errors['watching'].' watching' : '' }}.
+**{{ $errors['count'] }}** active roaster(s) failing their import: **{{ $errors['new'] }}** new since yesterday{{ $errors['ongoing'] > 0 ? ', '.$errors['ongoing'].' ongoing' : '' }}{{ ($errors['stuck'] ?? 0) > 0 ? ', '.$errors['stuck'].' stuck for over '.$stuckDays.' days' : '' }}{{ $errors['watching'] > 0 ? ', '.$errors['watching'].' watching' : '' }}.
 
 @if(!empty($errors['groups']['new']))
 **New** — started failing in the last {{ $window }}h:
 
 @foreach($errors['groups']['new'] as $r)
 - **{{ $r['name'] }}** — {{ $r['error'] ?? 'no error message recorded' }} _({{ $r['kind_label'] }})_
+@if(!empty($r['earlier_failures']))
+  - Repeat failure: it also failed on {{ implode(', ', $r['earlier_failures']) }} and recovered in between.
+@endif
+@endforeach
+
+@endif
+@if(!empty($errors['groups']['stuck']))
+**Stuck**: failing for over {{ $stuckDays }} days. Each has a suggested next step:
+
+@foreach($errors['groups']['stuck'] as $r)
+- **[{{ $r['name'] }}]({{ $r['admin_url'] }})**: failing since {{ $r['failing_since_label'] ?? '?' }} ({{ $r['age_days'] }}d), {{ $r['kind_label'] }}
+  - {{ $r['hint'] }}
 @endforeach
 
 @endif
@@ -79,7 +97,18 @@ Blocked storefronts are auto-hidden after 30 days, dead domains after 7. Fix a U
 @endforeach
 
 @endif
-Re-run a single roaster from the admin (Refresh) or check the source feed.
+Re-run a single roaster from the admin (Refresh) or check the source feed. Everything failing is on one page: {{ url('/admin/attention') }}
+@endif
+
+@if(!empty($recoveries['recovered']) || !empty($recoveries['hidden']))
+## Since yesterday
+@foreach($recoveries['recovered'] as $r)
+- **{{ $r['name'] }}** recovered{{ $r['status'] === 'empty' ? ' (imports again, but found no products)' : '' }}. ✓
+@endforeach
+@foreach($recoveries['hidden'] as $r)
+- **{{ $r['name'] }}** was auto-hidden from the site after failing too long. Reactivate it in the admin if the shop comes back.
+@endforeach
+
 @endif
 
 ## Dropped variants (sanity gate)
@@ -112,6 +141,9 @@ Which beans — ongoing:
 @foreach($rejections['ongoing_items'] as $it)
 - {!! $renderDrop($it) !!}
 @endforeach
+@endif
+@if(($rejections['long_standing']['count'] ?? 0) > 0)
+**{{ $rejections['long_standing']['count'] }}** older drop(s) have gone unreviewed for over a week (oldest since {{ $rejections['long_standing']['oldest_label'] }}), so they're no longer listed here. The weekly digest lists them in full.
 @endif
 @if($rejections['total'] > count($rejections['items']))
 _…and {{ $rejections['total'] - count($rejections['items']) }} more not shown._

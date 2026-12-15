@@ -101,4 +101,21 @@ class AddressQualityCheckerTest extends TestCase
             ->expectsOutputToContain('All physical roasters have complete')
             ->assertExitCode(0);
     }
+
+    public function test_flags_a_street_address_that_is_scraped_page_text(): void
+    {
+        $base = ['latitude' => 48.4, 'longitude' => -123.4, 'address_source' => 'website', 'postal_code' => 'V8M 2A8', 'address_verified_at' => now()];
+        $this->make('junk', $base + ['street_address' => 'Our Coffee, Our Cups, Wholesale, Locations, Shop, Terms of Service, Refund policy, 6782 Veyaness Rd']);
+        $this->make('real', $base + ['street_address' => 'Unit 4, 123 Main St']);
+        $this->make('shop', $base + ['street_address' => 'Shop 3, 450 Front St']);
+
+        $report = $this->check();
+
+        $this->assertSame(['junk'], array_column($report['buckets']['junk_street'], 'slug'));
+        $this->assertSame(2, $report['ok'], 'a real address with "Unit" or "Shop" in it is fine');
+
+        // Junk text outranks missing coordinates: it's the fix for both.
+        Roaster::where('slug', 'junk')->update(['latitude' => null, 'longitude' => null]);
+        $this->assertSame(['junk'], array_column($this->check()['buckets']['junk_street'], 'slug'));
+    }
 }

@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Mail\DailyOpsSummary;
+use App\Models\Setting;
 use App\Services\DailyOpsReport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Mail;
@@ -29,11 +30,15 @@ class SendDailyOpsSummary extends Command
                             {--window-hours=24 : How many hours back to count roasters added}
                             {--only-when-notable : Skip sending on all-clear days}';
 
+    /** Settings key for the snapshot the next run compares against. */
+    public const SNAPSHOT_KEY = 'ops.daily_snapshot';
+
     protected $description = 'Email the daily ops summary: roasters added, import errors, dropped variants, mail delivery.';
 
     public function handle(DailyOpsReport $reporter): int
     {
-        $report = $reporter->build((int) $this->option('window-hours'));
+        $previous = json_decode((string) Setting::get(self::SNAPSHOT_KEY), true) ?: null;
+        $report = $reporter->build((int) $this->option('window-hours'), $previous);
         $notable = $reporter->isNotable($report);
 
         if ($this->option('dry-run')) {
@@ -47,6 +52,7 @@ class SendDailyOpsSummary extends Command
         }
 
         if ($this->option('only-when-notable') && ! $notable) {
+            Setting::put(self::SNAPSHOT_KEY, json_encode($reporter->snapshot($report, $previous)));
             $this->info("Nothing notable in the last {$report['window_hours']}h; skipping send (--only-when-notable).");
 
             return self::SUCCESS;
@@ -66,9 +72,10 @@ class SendDailyOpsSummary extends Command
 
         Mail::to($recipient)->send(new DailyOpsSummary($report, $notable));
 
-        $this->info($notable
-            ? "Sent daily ops summary to {$recipient} (action needed)."
-            : "Sent daily ops summary to {$recipient} (all clear).");
+        // Tomorrow's email compares against this: recoveries and repeat failures.
+        Setting::put(self::SNAPSHOT_KEY, json_encode($reporter->snapshot($report, $previous)));
+
+        $this->info("Sent daily ops summary to {$recipient} (".$reporter->status($report, $notable).').');
 
         return self::SUCCESS;
     }

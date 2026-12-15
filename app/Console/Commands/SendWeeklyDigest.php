@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Mail\WeeklyDataQualityDigest;
+use App\Models\Setting;
 use App\Services\DataQualityReport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Mail;
@@ -24,11 +25,15 @@ class SendWeeklyDigest extends Command
                             {--email= : Override the recipient address}
                             {--stale-days=7 : Treat a roaster as stale after this many days without a clean import}';
 
+    /** Settings key for last week's headline numbers. */
+    public const COUNTS_KEY = 'ops.weekly_counts';
+
     protected $description = 'Email the weekly data-quality digest: import health, dropped variants, likely duplicates, address gaps.';
 
     public function handle(DataQualityReport $reporter): int
     {
-        $report = $reporter->build((int) $this->option('stale-days'));
+        $previous = json_decode((string) Setting::get(self::COUNTS_KEY), true) ?: null;
+        $report = $reporter->build((int) $this->option('stale-days'), $previous);
 
         if ($this->option('dry-run')) {
             $this->line(json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
@@ -53,6 +58,9 @@ class SendWeeklyDigest extends Command
         }
 
         Mail::to($recipient)->send(new WeeklyDataQualityDigest($report));
+
+        // Next week's digest shows the change against these numbers.
+        Setting::put(self::COUNTS_KEY, json_encode($reporter->counts($report)));
 
         $this->info($reporter->hasIssues($report)
             ? "Sent data-quality digest to {$recipient} (issues flagged)."

@@ -6,7 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Jobs\ImportRoasterJob;
 use App\Models\AdminLog;
 use App\Models\Roaster;
-use App\Services\NominatimGeocoder;
+use App\Services\RoasterGeocoder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
@@ -100,6 +100,14 @@ class RoasterController extends Controller
         $data['has_subscription'] = $request->boolean('has_subscription');
         $data['is_active'] = $request->boolean('is_active');
 
+        // A new website usually means a new shop or platform, so the cached
+        // icon belongs to the old one. Clear it so the next import re-scrapes,
+        // unless the operator set a logo override in the same edit.
+        if (($data['website'] ?? null) !== $roaster->website
+            && ($data['favicon_url'] ?? null) === $roaster->favicon_url) {
+            $data['favicon_url'] = null;
+        }
+
         $roaster->update($data);
         AdminLog::info('admin.roaster.updated', "Roaster updated: {$roaster->name}", [
             'roaster_id' => $roaster->id,
@@ -169,41 +177,13 @@ class RoasterController extends Controller
         return back()->with('success', "Refresh queued for {$roaster->name} — runs in the background.");
     }
 
-    public function geocode(Roaster $roaster)
+    public function geocode(Roaster $roaster, RoasterGeocoder $geocoder)
     {
+        $result = $geocoder->geocode($roaster);
         if (! $roaster->street_address) {
-            return back()->withErrors(['street_address' => 'No street address to geocode. Edit the roaster first.']);
+            return back()->withErrors(['street_address' => $result['message']]);
         }
 
-        $geocoder = new NominatimGeocoder();
-        $hit = $geocoder->geocode(
-            $roaster->street_address, $roaster->city, $roaster->region, 'Canada'
-        );
-        if (! $hit) {
-            // A Nominatim block (403), rate limit (429) or outage must not
-            // masquerade as a bad address — the operator's fix is different.
-            $reason = $geocoder->lastError() ?? 'no match for that address';
-            AdminLog::warning('admin.roaster.geocode_failed', "Geocode failed for {$roaster->name}: {$reason}", [
-                'roaster_id' => $roaster->id, 'street_address' => $roaster->street_address, 'reason' => $reason,
-            ]);
-
-            return back()->with('success', "Geocode failed for {$roaster->name}: {$reason}");
-        }
-
-        // Stamp address_source='manual' so the monthly address sweep treats
-        // this as resolved and never overwrites the hand-placed pin (matches
-        // the 'manual' convention ApplyRoasterCorrections already uses).
-        $roaster->update([
-            'latitude' => $hit['lat'],
-            'longitude' => $hit['lng'],
-            'address_source' => 'manual',
-            'address_verified_at' => now(),
-        ]);
-
-        AdminLog::info('admin.roaster.geocoded', "Geocoded {$roaster->name} → {$hit['display_name']}", [
-            'roaster_id' => $roaster->id, 'lat' => $hit['lat'], 'lng' => $hit['lng'],
-        ]);
-
-        return back()->with('success', "Geocoded {$roaster->name} → {$hit['display_name']}");
+        return back()->with('success', $result['message']);
     }
 }

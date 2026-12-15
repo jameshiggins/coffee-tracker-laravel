@@ -83,4 +83,45 @@ class AdminGeocodeTest extends TestCase
 
         Http::assertNothingSent();
     }
+
+    public function test_command_geocodes_named_and_unplaced_roasters(): void
+    {
+        Http::fake(['nominatim.openstreetmap.org/*' => Http::response([
+            ['lat' => '49.2827', 'lon' => '-123.1207', 'display_name' => 'somewhere'],
+        ], 200)]);
+        $unplaced = $this->roaster();
+        $centroid = Roaster::factory()->create([
+            'street_address' => '117 Ossington Avenue', 'city' => 'Toronto', 'region' => 'ON',
+            'latitude' => 43.6532, 'longitude' => -79.3832, 'address_source' => 'website',
+        ]);
+        $online = Roaster::factory()->create([
+            'street_address' => '1 Web Way', 'latitude' => null, 'longitude' => null, 'is_online_only' => true,
+        ]);
+
+        $this->artisan('roasters:geocode', ['slugs' => [$centroid->slug], '--unplaced' => true])
+            ->expectsOutputToContain('Placed 2 of 2')
+            ->assertExitCode(0);
+
+        $this->assertSame('manual', $unplaced->fresh()->address_source);
+        $this->assertSame(49.2827, (float) $centroid->fresh()->latitude);
+        $this->assertNull($online->fresh()->latitude, 'online-only roasters are left alone');
+    }
+
+    public function test_command_miss_leaves_the_roaster_on_the_map(): void
+    {
+        Http::fake(['nominatim.openstreetmap.org/*' => Http::response([], 200)]);
+        $r = Roaster::factory()->create(['street_address' => '1 Nowhere Rd', 'latitude' => 43.65, 'longitude' => -79.38, 'address_source' => 'website', 'is_online_only' => false]);
+
+        $this->artisan('roasters:geocode', ['slugs' => [$r->slug]])->assertExitCode(0);
+
+        $r->refresh();
+        $this->assertSame(43.65, (float) $r->latitude);
+        $this->assertFalse((bool) $r->is_online_only);
+        $this->assertSame('website', $r->address_source);
+    }
+
+    public function test_command_needs_a_target(): void
+    {
+        $this->artisan('roasters:geocode')->assertExitCode(1);
+    }
 }

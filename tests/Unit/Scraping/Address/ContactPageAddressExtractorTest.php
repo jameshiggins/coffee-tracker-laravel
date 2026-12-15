@@ -178,4 +178,49 @@ class ContactPageAddressExtractorTest extends TestCase
             'Expected extractor to reject CSS/JSON masquerading as an address'
         );
     }
+
+    public function test_footer_nav_before_the_address_is_not_part_of_the_street(): void
+    {
+        // The shape that put "Our Coffee, Our Cups, Wholesale, ..." on 2% Jazz's listing.
+        $html = '<footer><ul><li>Our Coffee</li><li>Our Cups</li><li>Wholesale</li><li>Shop</li>'
+            . '<li>Terms of Service</li><li>Refund policy</li></ul>'
+            . '<p>2%Jazz Coffee Roaster (Beans Only) 6782 Veyaness Rd, Saanichton, BC V8M 2A8</p></footer>';
+
+        $result = (new ContactPageAddressExtractor())->extract($html);
+
+        $this->assertSame('6782 Veyaness Rd', $result->street_address);
+        $this->assertSame('Saanichton', $result->city);
+        $this->assertSame('V8M 2A8', $result->postal_code);
+    }
+
+    public function test_css_with_a_postal_shaped_hex_colour_is_rejected(): void
+    {
+        // 94 Celcius: "#E4E4E4" read as postal code E4E 4E4, street "='rgb(103, 104".
+        $html = "<div style=\"color='rgb(103, 104, 105)' #E4E 4E4\"></div><p>Welcome to our cafe</p>";
+
+        $this->assertNull((new ContactPageAddressExtractor())->extract(strip_tags($html, '<p>')));
+    }
+
+    #[DataProvider('streetLines')]
+    public function test_street_line_keeps_only_the_street(array $parts, ?string $expected): void
+    {
+        $this->assertSame($expected, ContactPageAddressExtractor::streetLine($parts));
+    }
+
+    public static function streetLines(): array
+    {
+        return [
+            'plain' => [['123 Main St'], '123 Main St'],
+            'unit before' => [['Unit 4', '123 Main St'], 'Unit 4, 123 Main St'],
+            'floor after' => [['123 Main St', 'Floor 2'], '123 Main St, Floor 2'],
+            'numbered street' => [['10055 80 Avenue NW'], '10055 80 Avenue NW'],
+            'ordinal street' => [['2207 4th Street SW'], '2207 4th Street SW'],
+            'hyphenated unit' => [['1-234 King St W'], '1-234 King St W'],
+            'nav in front' => [['Terms of Service', 'Refund policy', 'Contact Us', '1757 Sean Heights'], '1757 Sean Heights'],
+            'word glued to number' => [['Menu Qualicum Beach692 Primrose Street'], '692 Primrose Street'],
+            'po box aside' => [['6711 Eustace Road (PO Box 191)'], '6711 Eustace Road'],
+            'phone is not a street' => [['Call 778-352-0077'], null],
+            'no civic number' => [['Wholesale', 'Shop'], null],
+        ];
+    }
 }

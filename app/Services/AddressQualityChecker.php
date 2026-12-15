@@ -12,7 +12,13 @@ use Illuminate\Support\Collection;
  * other (physical) roaster is sorted into exactly ONE bucket via a most-severe-
  * wins cascade:
  *
- *   unplaced       no lat/lng at all → invisible on the map (worst).
+ *   junk_street    street_address holds scraped page text rather than an
+ *                  address (e.g. "Our Coffee, Our Cups, Wholesale, Shop,
+ *                  Terms of Service, ... 6782 Veyaness Rd"): website nav
+ *                  links the address scraper swept up with the real line.
+ *                  Checked first: the site displays it, and it is usually
+ *                  why the row never geocoded.
+ *   unplaced       no lat/lng at all → invisible on the map.
  *   centroid_only  has coordinates but address_source IS NULL → the lat/lng is
  *                  the seeder's CITY centroid, never resolved to a real street.
  *                  (The cascade stamps a source — jsonld/website/osm/google —
@@ -23,12 +29,22 @@ use Illuminate\Support\Collection;
  *   stale          complete, but address_verified_at is missing or older than
  *                  the staleness window → re-verify candidate.
  *
- * Anything that passes all five is "ok". Pure detection: never mutates a row.
+ * Anything that passes all six is "ok". Pure detection: never mutates a row.
  */
 class AddressQualityChecker
 {
     /** Reporting order — most severe first. */
-    public const BUCKETS = ['unplaced', 'centroid_only', 'missing_street', 'missing_postal', 'stale'];
+    public const BUCKETS = ['junk_street', 'unplaced', 'centroid_only', 'missing_street', 'missing_postal', 'stale'];
+
+    /**
+     * Words that show up in storefront navigation and footers but never in a
+     * street address. One is enough when the line is also long or comma-heavy.
+     */
+    private const NAV_WORDS = [
+        'terms of service', 'refund policy', 'privacy policy', 'shipping policy',
+        'wholesale', 'subscribe', 'subscription', 'gift card', 'contact us',
+        'about us', 'our story', 'locations', 'cart', 'log in', 'sign in', 'shop',
+    ];
 
     /**
      * @param  Collection  $roasters  rows exposing the address columns + is_online_only
@@ -74,8 +90,38 @@ class AddressQualityChecker
         ];
     }
 
+    /**
+     * True when a stored street address is really scraped page text. A real
+     * line is short with at most a couple of commas ("Unit 4, 123 Main St");
+     * nav text is long, comma-heavy, or names storefront pages, and markup or
+     * a sentence is never an address.
+     */
+    public static function looksLikePageText(string $street): bool
+    {
+        $lower = mb_strtolower($street);
+        $commas = substr_count($street, ',');
+        $long = mb_strlen($street) > 80;
+
+        $navHits = 0;
+        foreach (self::NAV_WORDS as $word) {
+            if (preg_match('/\b'.preg_quote($word, '/').'\b/u', $lower)) $navHits++;
+        }
+
+        // Markup or sentences never appear in a street line: "='rgb(103, 104"
+        // (CSS), "Have a comment or a question? Send us a message..." (a form).
+        $markupOrProse = (bool) preg_match('/[{}=;<>?!]|rgb\(|https?:|@/i', $street);
+
+        return $markupOrProse
+            || $navHits >= 2
+            || ($navHits >= 1 && ($long || $commas >= 3))
+            || ($long && $commas >= 4);
+    }
+
     private function classify($r, Carbon $cutoff): string
     {
+        // Junk text is checked first: the site shows it as the address, and
+        // it's usually why geocoding failed, so fixing it fixes the pin too.
+        if (!blank($r->street_address) && self::looksLikePageText($r->street_address)) return 'junk_street';
         $hasCoords = $r->latitude !== null && $r->longitude !== null;
         if (!$hasCoords) return 'unplaced';
         if ($r->address_source === null) return 'centroid_only';

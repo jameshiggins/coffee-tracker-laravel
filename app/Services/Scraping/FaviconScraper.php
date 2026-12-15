@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\Http;
  *   5. /apple-touch-icon.png                  (root convention)
  *   6. /favicon.ico                           (universal fallback)
  *
+ * Platform defaults and parked-domain logos (see PlaceholderIcons) are
+ * skipped at every step: they are someone else's brand, not the roaster's.
+ *
  * Returns an absolute URL. Returns null when nothing usable is found —
  * the API layer falls back to Google's S2 favicon service at render time.
  *
@@ -67,7 +70,8 @@ class FaviconScraper
 
         foreach ($candidates as $c) {
             $abs = $this->resolveUrl($origin, $c['href']);
-            if ($abs && $this->urlReachable($abs)) return $abs;
+            if (!$abs || PlaceholderIcons::isPlaceholder($abs)) continue;
+            if ($this->urlReachable($abs)) return $abs;
         }
 
         return $this->checkRootFallbacks($origin);

@@ -211,7 +211,7 @@ class DailyOpsSummaryTest extends TestCase
 
         $cleanReport = app(DailyOpsReport::class)->build(24);
         $clean = (new DailyOpsSummary($cleanReport, false))->render();
-        $this->assertStringContainsString('nothing new needs attention', $clean);
+        $this->assertStringContainsString('All clear: nothing is failing', $clean);
         $this->assertStringContainsString('No roasters added', $clean);
         $this->assertStringContainsString('Working', $clean);
     }
@@ -306,7 +306,7 @@ class DailyOpsSummaryTest extends TestCase
         ]), 72);
 
         $mk('fresh', 'Shopify fetch failed: 500 for https://fresh.example.com', 3);       // new
-        $mk('stuck', 'Shopify fetch failed: 401 for https://stuck.example.com', 24 * 49); // ongoing, 7 weeks
+        $mk('stuck', 'Shopify fetch failed: 401 for https://stuck.example.com', 24 * 49); // stuck, 7 weeks
         $mk('slow', 'cURL error 28: Connection timed out after 10002 milliseconds', 12);  // watching: first slow night
         $mk('slower', 'cURL error 28: Connection timed out after 10002 milliseconds', 60); // ongoing: repeated
         $mk('throttled', 'Shopify fetch failed: 429 for https://t.example.com', 2);       // watching: our problem
@@ -317,7 +317,8 @@ class DailyOpsSummaryTest extends TestCase
 
         $this->assertSame(5, $errors['count']);
         $this->assertSame(['fresh'], array_column($errors['groups']['new'], 'slug'));
-        $this->assertSame(['stuck', 'slower'], array_column($errors['groups']['ongoing'], 'slug'), 'ongoing sorted oldest first');
+        $this->assertSame(['slower'], array_column($errors['groups']['ongoing'], 'slug'));
+        $this->assertSame(['stuck'], array_column($errors['groups']['stuck'], 'slug'), 'over a week old is stuck');
         $this->assertEqualsCanonicalizing(['slow', 'throttled'], array_column($errors['groups']['watching'], 'slug'));
 
         $stuck = collect($errors['list'])->firstWhere('slug', 'stuck');
@@ -342,15 +343,21 @@ class DailyOpsSummaryTest extends TestCase
         $reporter = app(DailyOpsReport::class);
         $report = $reporter->build(24);
 
-        $this->assertSame(1, $report['import_errors']['ongoing']);
+        $this->assertSame(1, $report['import_errors']['stuck']);
         $this->assertSame(0, $report['import_errors']['new']);
         $this->assertFalse($reporter->isNotable($report));
+        // Not "all clear": something is still failing.
+        $this->assertSame('no changes', $reporter->status($report, false));
 
-        $html = (new DailyOpsSummary($report, false))->render();
-        $this->assertStringContainsString('Ongoing', $html);
+        $mail = new DailyOpsSummary($report, false);
+        $this->assertStringContainsString('(no changes, 1 failing)', $mail->envelope()->subject);
+        $html = $mail->render();
+        $this->assertStringContainsString('Stuck', $html);
         $this->assertStringContainsString('Stuck Coffee', $html);
         $this->assertStringContainsString('(49d)', $html);
-        $this->assertStringContainsString('nothing new needs attention', $html);
+        $this->assertStringContainsString('refusing our requests', $html, 'a 401 gets the blocked next step');
+        $this->assertStringContainsString('/admin/roasters/stuck/edit', $html);
+        $this->assertStringContainsString('still failing their import', $html);
     }
 
     public function test_rejections_split_new_from_ongoing_and_hide_reviewed_rows(): void
@@ -380,7 +387,9 @@ class DailyOpsSummaryTest extends TestCase
         $this->assertSame(1, $rej['ongoing']);
         $this->assertSame(1, $rej['reviewed']);
         $this->assertSame(['Fresh Drop'], array_column($rej['new_items'], 'coffee'));
-        $this->assertSame(['Old Drop'], array_column($rej['ongoing_items'], 'coffee'));
+        // Seven weeks unreviewed: collapsed to one line, not itemized daily.
+        $this->assertSame([], $rej['ongoing_items']);
+        $this->assertSame(1, $rej['long_standing']['count']);
         $this->assertNotContains('Checked Drop', array_column($rej['items'], 'coffee'));
         $this->assertSame('plausible bulk pricing', $rej['new_items'][0]['suspected_label']);
         $this->assertTrue($reporter->isNotable($report));
@@ -389,11 +398,129 @@ class DailyOpsSummaryTest extends TestCase
         $this->assertStringContainsString('new since yesterday', $html);
         $this->assertStringContainsString('plausible bulk pricing', $html);
         $this->assertStringContainsString('1 reviewed row(s) hidden', $html);
+        $this->assertStringContainsString('1</strong> older drop(s) have gone unreviewed for over a week', $html);
+        $this->assertStringNotContainsString('Old Drop', $html);
         $this->assertStringContainsString('/admin/rejections', $html);
         $this->assertStringNotContainsString('Checked Drop', $html);
 
         // Retire the fresh one too and the day stops being notable.
         ScraperRejectionLog::where('coffee_name', 'Fresh Drop')->update(['reviewed_at' => now()]);
         $this->assertFalse($reporter->isNotable($reporter->build(24)));
+    }
+
+    public function test_recoveries_and_auto_hidden_roasters_are_reported(): void
+    {
+        SystemHeartbeat::ping('mail.sent');
+        $back = $this->roaster('back', 'Back Coffee', ['last_import_status' => 'success']);
+        $gone = $this->roaster('gone', 'Gone Coffee', ['last_import_status' => 'error', 'is_active' => false]);
+        $this->backdate($back, 72);
+        $this->backdate($gone, 72);
+
+        // Both were failing when yesterday's email went out.
+        $previous = ['failing' => ['back' => now()->subDays(3)->toIso8601String(), 'gone' => now()->subDays(40)->toIso8601String()], 'episodes' => []];
+
+        $reporter = app(DailyOpsReport::class);
+        $report = $reporter->build(24, $previous);
+
+        $this->assertSame(['back'], array_column($report['recoveries']['recovered'], 'slug'));
+        $this->assertSame(['gone'], array_column($report['recoveries']['hidden'], 'slug'));
+        $this->assertTrue($reporter->isNotable($report), 'a roaster dropping off the site is notable');
+
+        $html = (new DailyOpsSummary($report, true))->render();
+        $this->assertStringContainsString('Back Coffee</strong> recovered', $html);
+        $this->assertStringContainsString('Gone Coffee</strong> was auto-hidden', $html);
+    }
+
+    public function test_a_recovery_alone_is_not_notable(): void
+    {
+        SystemHeartbeat::ping('mail.sent');
+        $back = $this->roaster('back', 'Back Coffee', ['last_import_status' => 'success']);
+        $this->backdate($back, 72);
+
+        $reporter = app(DailyOpsReport::class);
+        $report = $reporter->build(24, ['failing' => ['back' => now()->subDays(3)->toIso8601String()], 'episodes' => []]);
+
+        $this->assertCount(1, $report['recoveries']['recovered']);
+        $this->assertFalse($reporter->isNotable($report));
+        $this->assertSame('all clear', $reporter->status($report, false));
+    }
+
+    public function test_a_new_failure_after_an_earlier_one_is_marked_as_a_repeat(): void
+    {
+        SystemHeartbeat::ping('mail.sent');
+        $flap = $this->roaster('flap', 'Flap Coffee', [
+            'last_import_status' => 'error',
+            'last_import_error' => 'Generic fetch failed: 500 for https://flap.example.com',
+            'import_failing_since' => now()->subHours(3),
+        ]);
+        $this->backdate($flap, 24 * 30);
+
+        $earlier = now()->subDays(6)->toDateString();
+        $reporter = app(DailyOpsReport::class);
+        $report = $reporter->build(24, ['failing' => [], 'episodes' => ['flap' => [$earlier]]]);
+
+        $row = $report['import_errors']['groups']['new'][0];
+        $this->assertSame([now()->subDays(6)->format('M j')], $row['earlier_failures']);
+
+        $html = (new DailyOpsSummary($report, true))->render();
+        $this->assertStringContainsString('Repeat failure: it also failed on', $html);
+    }
+
+    public function test_snapshot_records_failures_and_prunes_old_episodes(): void
+    {
+        SystemHeartbeat::ping('mail.sent');
+        $this->roaster('bad', 'Bad Coffee', [
+            'last_import_status' => 'error',
+            'last_import_error' => 'boom',
+            'import_failing_since' => now()->subDays(2),
+        ]);
+
+        $reporter = app(DailyOpsReport::class);
+        $report = $reporter->build(24);
+        $snap = $reporter->snapshot($report, ['failing' => [], 'episodes' => [
+            'ancient' => [now()->subDays(90)->toDateString()],
+            'bad' => [now()->subDays(20)->toDateString()],
+        ]]);
+
+        $this->assertSame(['bad'], array_keys($snap['failing']));
+        $this->assertArrayNotHasKey('ancient', $snap['episodes'], 'episodes past the lookback are dropped');
+        $this->assertSame([now()->subDays(20)->toDateString(), now()->subDays(2)->toDateString()], $snap['episodes']['bad']);
+    }
+
+    public function test_command_saves_the_snapshot_after_sending(): void
+    {
+        Mail::fake();
+        SystemHeartbeat::ping('mail.sent');
+        $this->roaster('bad', 'Bad Coffee', [
+            'last_import_status' => 'error',
+            'last_import_error' => 'boom',
+            'import_failing_since' => now()->subDays(2),
+        ]);
+
+        $this->artisan('reports:daily-ops')->assertExitCode(0);
+
+        $saved = json_decode(\App\Models\Setting::query()->find(\App\Console\Commands\SendDailyOpsSummary::SNAPSHOT_KEY)->value, true);
+        $this->assertSame(['bad'], array_keys($saved['failing']));
+    }
+
+    public function test_subject_carries_the_failing_count_and_local_date(): void
+    {
+        config(['mail.ops_timezone' => 'America/Vancouver']);
+        $report = app(DailyOpsReport::class)->build(24);
+        $report['generated_at'] = '2026-12-15T05:30:00+00:00'; // still Dec 14 in Vancouver
+        $report['import_errors']['count'] = 4;
+        $report['import_errors']['new'] = 1;
+
+        $subject = (new DailyOpsSummary($report, true))->envelope()->subject;
+
+        $this->assertSame('Roastmap daily ops (action needed, 4 failing, 1 new), Dec 14, 2026', $subject);
+    }
+
+    public function test_next_step_suggestions_match_the_failure(): void
+    {
+        $this->assertStringContainsString('product feed is gone', DailyOpsReport::nextStep('error', 'Shopify fetch failed: 404 for https://x/products.json'));
+        $this->assertStringContainsString('server keeps erroring', DailyOpsReport::nextStep('error', 'WooCommerce fetch failed: 520 for https://x'));
+        $this->assertStringContainsString('connection keeps dropping', DailyOpsReport::nextStep('error', 'cURL error 56: OpenSSL SSL_read: unexpected eof'));
+        $this->assertStringContainsString('no longer resolves', DailyOpsReport::nextStep('dead_domain', 'Could not resolve host'));
     }
 }

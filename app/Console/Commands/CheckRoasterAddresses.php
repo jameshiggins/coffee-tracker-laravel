@@ -37,6 +37,7 @@ class CheckRoasterAddresses extends Command
         ));
 
         $labels = [
+            'junk_street' => 'Street address is scraped page text, not an address',
             'unplaced' => 'No coordinates — invisible on the map',
             'centroid_only' => 'City-centroid only — never resolved to a real address',
             'missing_street' => 'Missing street address',

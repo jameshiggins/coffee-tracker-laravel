@@ -142,6 +142,9 @@ return [
 
     'ops_address' => env('OPS_EMAIL', env('MAIL_FROM_ADDRESS', 'hello@example.com')),
 
+    // Timezone the ops emails show times in. The app itself runs in UTC.
+    'ops_timezone' => env('OPS_TIMEZONE', 'America/Vancouver'),
+
     /*
     |--------------------------------------------------------------------------
     | Markdown Mail Settings
